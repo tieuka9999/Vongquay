@@ -1,10 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDownAZ,
+  Check,
   Copy,
   Maximize2,
   Minimize2,
   Moon,
+  Pencil,
+  Plus,
   RotateCcw,
   Shuffle,
   Sun,
@@ -12,6 +15,7 @@ import {
   Upload,
   Volume2,
   VolumeX,
+  X,
 } from 'lucide-react';
 import { ClassTemplatesModal } from './components/ClassTemplatesModal';
 import { ConfettiOverlay } from './components/ConfettiOverlay';
@@ -34,6 +38,7 @@ const STORAGE_KEYS = {
   SETTINGS: 'vongquay_settings_v1',
   HISTORY: 'vongquay_history_v1',
   SAVED_LISTS: 'vongquay_saved_lists_v1',
+  ACTIVE_CLASS_ID: 'vongquay_active_class_id_v1',
   THEME: 'vongquay_theme_v1',
 };
 
@@ -48,8 +53,62 @@ function safeLoadJSON<T>(key: string, fallback: T): T {
 }
 
 export default function App() {
+  const [savedLists, setSavedLists] = useState<SavedClassList[]>(() => {
+    const existing = safeLoadJSON<SavedClassList[] | null>(
+      STORAGE_KEYS.SAVED_LISTS,
+      null
+    );
+    if (existing !== null) {
+      return existing;
+    }
+    let initialText = DEFAULT_STUDENTS.join('\n');
+    try {
+      const savedRaw = localStorage.getItem(STORAGE_KEYS.RAW_TEXT);
+      if (savedRaw !== null) initialText = savedRaw;
+    } catch {
+      // ignore
+    }
+    return [
+      {
+        id: 'default-class-1',
+        name: 'Lớp mẫu (6A1)',
+        rawText: initialText,
+        updatedAt: Date.now(),
+      },
+    ];
+  });
+
+  const [activeClassId, setActiveClassId] = useState<string | null>(() => {
+    try {
+      const storedId = localStorage.getItem(STORAGE_KEYS.ACTIVE_CLASS_ID);
+      const existing = safeLoadJSON<SavedClassList[] | null>(
+        STORAGE_KEYS.SAVED_LISTS,
+        null
+      );
+      if (existing === null) {
+        return 'default-class-1';
+      }
+      if (storedId && existing.some((c) => c.id === storedId)) {
+        return storedId;
+      }
+      return existing.length > 0 ? existing[0].id : null;
+    } catch {
+      return 'default-class-1';
+    }
+  });
+
   const [rawText, setRawText] = useState<string>(() => {
     try {
+      const existing = safeLoadJSON<SavedClassList[] | null>(
+        STORAGE_KEYS.SAVED_LISTS,
+        null
+      );
+      const storedId = localStorage.getItem(STORAGE_KEYS.ACTIVE_CLASS_ID);
+      if (existing && existing.length > 0) {
+        const matched =
+          existing.find((c) => c.id === storedId) || existing[0];
+        if (matched) return matched.rawText;
+      }
       const saved = localStorage.getItem(STORAGE_KEYS.RAW_TEXT);
       return saved !== null ? saved : DEFAULT_STUDENTS.join('\n');
     } catch {
@@ -66,10 +125,6 @@ export default function App() {
 
   const [history, setHistory] = useState<WinnerRecord[]>(() =>
     safeLoadJSON<WinnerRecord[]>(STORAGE_KEYS.HISTORY, [])
-  );
-
-  const [savedLists, setSavedLists] = useState<SavedClassList[]>(() =>
-    safeLoadJSON<SavedClassList[]>(STORAGE_KEYS.SAVED_LISTS, [])
   );
 
   const [isDark, setIsDark] = useState<boolean>(() => {
@@ -96,6 +151,10 @@ export default function App() {
   const [templatesOpen, setTemplatesOpen] = useState<boolean>(false);
   const [isTheaterMode, setIsTheaterMode] = useState<boolean>(false);
   const [copiedNotice, setCopiedNotice] = useState<boolean>(false);
+
+  const [classFormMode, setClassFormMode] = useState<'none' | 'create' | 'rename' | 'delete'>('none');
+  const [classNameInput, setClassNameInput] = useState<string>('');
+  const [copyCurrentOnCreate, setCopyCurrentOnCreate] = useState<boolean>(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
@@ -148,6 +207,32 @@ export default function App() {
     }
   }, [savedLists]);
 
+  useEffect(() => {
+    try {
+      if (activeClassId) {
+        localStorage.setItem(STORAGE_KEYS.ACTIVE_CLASS_ID, activeClassId);
+      } else {
+        localStorage.removeItem(STORAGE_KEYS.ACTIVE_CLASS_ID);
+      }
+    } catch {
+      // ignore
+    }
+  }, [activeClassId]);
+
+  // Automatically save changes to the currently selected class
+  useEffect(() => {
+    if (!activeClassId) return;
+    setSavedLists((prev) => {
+      const target = prev.find((c) => c.id === activeClassId);
+      if (!target || target.rawText === rawText) return prev;
+      return prev.map((c) =>
+        c.id === activeClassId
+          ? { ...c, rawText, updatedAt: Date.now() }
+          : c
+      );
+    });
+  }, [rawText, activeClassId]);
+
   const entries = useMemo(() => {
     return rawText
       .split('\n')
@@ -170,6 +255,11 @@ export default function App() {
       WHEEL_PALETTES.find((p) => p.id === settings.paletteId) || WHEEL_PALETTES[0]
     );
   }, [settings.paletteId]);
+
+  const activeClass = useMemo(() => {
+    if (!activeClassId) return null;
+    return savedLists.find((c) => c.id === activeClassId) || null;
+  }, [savedLists, activeClassId]);
 
   const requestSpin = useCallback(() => {
     if (isSpinning || entries.length === 0) return;
@@ -405,30 +495,93 @@ export default function App() {
     return () => document.removeEventListener('fullscreenchange', onFsChange);
   }, [isTheaterMode]);
 
-  const handleSaveCurrentList = (name: string) => {
+  const handleCreateClass = (name: string, initialText: string) => {
     const newEntry: SavedClassList = {
-      id: `${Date.now()}`,
+      id: `class-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       name,
-      rawText,
+      rawText: initialText,
       updatedAt: Date.now(),
     };
     setSavedLists((prev) => [newEntry, ...prev]);
-  };
-
-  const handleLoadSavedList = (list: SavedClassList) => {
-    setRawText(list.rawText);
-    setSettings((prev) => ({ ...prev, wheelTitle: list.name }));
+    setActiveClassId(newEntry.id);
+    setRawText(initialText);
+    setSettings((prev) => ({ ...prev, wheelTitle: name }));
     setPreviousRawText(null);
   };
 
+  const handleSaveCurrentList = (name: string) => {
+    handleCreateClass(name, rawText);
+  };
+
+  const handleSelectClass = (classId: string) => {
+    if (isSpinning) return;
+    const found = savedLists.find((c) => c.id === classId);
+    if (!found) return;
+    setActiveClassId(found.id);
+    setRawText(found.rawText);
+    setSettings((prev) => ({ ...prev, wheelTitle: found.name }));
+    setPreviousRawText(null);
+    setClassFormMode('none');
+  };
+
+  const handleLoadSavedList = (list: SavedClassList) => {
+    handleSelectClass(list.id);
+  };
+
+  const handleRenameActiveClass = (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = classNameInput.trim();
+    if (!trimmed || !activeClassId) return;
+    setSavedLists((prev) =>
+      prev.map((c) =>
+        c.id === activeClassId
+          ? { ...c, name: trimmed, updatedAt: Date.now() }
+          : c
+      )
+    );
+    setSettings((prev) => ({ ...prev, wheelTitle: trimmed }));
+    setClassFormMode('none');
+    setClassNameInput('');
+  };
+
+  const handleCreateInlineClass = (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = classNameInput.trim();
+    if (!trimmed) return;
+    const initialContent = copyCurrentOnCreate ? rawText : '';
+    handleCreateClass(trimmed, initialContent);
+    setClassFormMode('none');
+    setClassNameInput('');
+    setActiveDeckTab('entries');
+  };
+
   const handleDeleteSavedList = (id: string) => {
-    setSavedLists((prev) => prev.filter((item) => item.id !== id));
+    const remaining = savedLists.filter((item) => item.id !== id);
+    setSavedLists(remaining);
+    if (activeClassId === id) {
+      if (remaining.length > 0) {
+        const nextClass = remaining[0];
+        setActiveClassId(nextClass.id);
+        setRawText(nextClass.rawText);
+        setSettings((prev) => ({ ...prev, wheelTitle: nextClass.name }));
+      } else {
+        setActiveClassId(null);
+        setSettings((prev) => ({
+          ...prev,
+          wheelTitle: DEFAULT_SETTINGS.wheelTitle,
+        }));
+      }
+      setPreviousRawText(null);
+    }
+    setClassFormMode('none');
   };
 
   const handleApplyPreset = (preset: ClassPreset) => {
     setPreviousRawText(rawText);
     setRawText(preset.entries.join('\n'));
-    setSettings((prev) => ({ ...prev, wheelTitle: preset.name }));
+    if (!activeClass) {
+      setSettings((prev) => ({ ...prev, wheelTitle: preset.name }));
+    }
   };
 
   const toggleSound = () => {
@@ -654,12 +807,202 @@ export default function App() {
             />
           </section>
 
-          {/* Right Deck: Student List & Result History */}
+          {/* Right Deck: Saved Class Switcher, Student List & Result History */}
           {!isTheaterMode && (
             <aside
               aria-label="Bảng quản lý danh sách và kết quả"
               className="flex flex-col rounded-2xl border border-slate-200 bg-white shadow-xs dark:border-slate-800 dark:bg-slate-900"
             >
+              {/* Saved Class Management Bar */}
+              <div className="border-b border-slate-200 p-3.5 dark:border-slate-800">
+                <div className="mb-1.5 flex items-center justify-between">
+                  <label
+                    htmlFor="active-class-select"
+                    className="text-xs font-semibold text-slate-500 dark:text-slate-400"
+                  >
+                    Lớp đang lưu ({savedLists.length})
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setClassFormMode(classFormMode === 'create' ? 'none' : 'create');
+                      setClassNameInput('');
+                      setCopyCurrentOnCreate(activeClass === null);
+                    }}
+                    disabled={isSpinning}
+                    className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-semibold text-blue-600 transition-colors hover:bg-blue-50 disabled:opacity-45 whitespace-nowrap shrink-0 dark:text-blue-400 dark:hover:bg-blue-950/40"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    <span>Thêm lớp</span>
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  <select
+                    id="active-class-select"
+                    value={activeClassId ?? ''}
+                    disabled={isSpinning || savedLists.length === 0}
+                    onChange={(e) => {
+                      if (e.target.value) handleSelectClass(e.target.value);
+                    }}
+                    className="min-h-10 flex-1 truncate rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-sm font-semibold text-slate-900 focus:border-blue-600 focus:bg-white focus:outline-none disabled:opacity-55 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                  >
+                    {savedLists.length === 0 ? (
+                      <option value="">Chưa có lớp nào được lưu</option>
+                    ) : (
+                      savedLists.map((cls) => {
+                        const clsCount = cls.rawText
+                          .split('\n')
+                          .map((s) => s.trim())
+                          .filter(Boolean).length;
+                        return (
+                          <option key={cls.id} value={cls.id}>
+                            {cls.name} ({clsCount} HS)
+                          </option>
+                        );
+                      })
+                    )}
+                  </select>
+
+                  {activeClass && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setClassFormMode(classFormMode === 'rename' ? 'none' : 'rename');
+                          setClassNameInput(activeClass.name);
+                        }}
+                        disabled={isSpinning}
+                        title="Đổi tên lớp"
+                        aria-label="Đổi tên lớp đang chọn"
+                        className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 disabled:opacity-45 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700 dark:hover:text-white"
+                      >
+                        <Pencil className="h-4 w-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setClassFormMode(classFormMode === 'delete' ? 'none' : 'delete')
+                        }
+                        disabled={isSpinning}
+                        title="Xóa lớp này"
+                        aria-label="Xóa lớp đang chọn"
+                        className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-500 transition-colors hover:border-red-200 hover:bg-red-50 hover:text-red-600 disabled:opacity-45 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-400 dark:hover:border-red-900/50 dark:hover:bg-red-950/40 dark:hover:text-red-400"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    </>
+                  )}
+                </div>
+
+                {/* Inline Add / Rename / Delete Forms */}
+                {classFormMode === 'create' && (
+                  <form
+                    onSubmit={handleCreateInlineClass}
+                    className="mt-3 rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-700 dark:bg-slate-950/70"
+                  >
+                    <label
+                      htmlFor="inline-new-class-input"
+                      className="mb-1.5 block text-xs font-semibold text-slate-700 dark:text-slate-300"
+                    >
+                      Tạo lớp mới (lưu cố định cho tới khi xóa)
+                    </label>
+                    <div className="flex items-center gap-2">
+                      <input
+                        id="inline-new-class-input"
+                        type="text"
+                        autoFocus
+                        value={classNameInput}
+                        onChange={(e) => setClassNameInput(e.target.value)}
+                        placeholder="Ví dụ: Lớp 7A2"
+                        className="min-h-9 flex-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-900 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                      />
+                      <button
+                        type="submit"
+                        disabled={!classNameInput.trim()}
+                        className="min-h-9 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-blue-700 disabled:opacity-50 whitespace-nowrap shrink-0"
+                      >
+                        Lưu lớp
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setClassFormMode('none')}
+                        aria-label="Hủy tạo lớp"
+                        className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-200 dark:text-slate-400 dark:hover:bg-slate-800"
+                      >
+                        <X className="h-4 w-4" />
+                      </button>
+                    </div>
+                    <label className="mt-2.5 flex cursor-pointer items-center gap-2 text-xs text-slate-600 dark:text-slate-400">
+                      <input
+                        type="checkbox"
+                        checked={copyCurrentOnCreate}
+                        onChange={(e) => setCopyCurrentOnCreate(e.target.checked)}
+                        className="rounded border-slate-300 accent-blue-600"
+                      />
+                      <span>Sao chép danh sách hiện tại sang lớp mới</span>
+                    </label>
+                  </form>
+                )}
+
+                {classFormMode === 'rename' && activeClass && (
+                  <form
+                    onSubmit={handleRenameActiveClass}
+                    className="mt-3 flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 p-2.5 dark:border-slate-700 dark:bg-slate-950/70"
+                  >
+                    <input
+                      type="text"
+                      autoFocus
+                      value={classNameInput}
+                      onChange={(e) => setClassNameInput(e.target.value)}
+                      placeholder="Tên lớp mới"
+                      className="min-h-9 flex-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-900 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                    />
+                    <button
+                      type="submit"
+                      disabled={!classNameInput.trim()}
+                      aria-label="Lưu tên mới"
+                      className="inline-flex min-h-9 items-center gap-1 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-50 whitespace-nowrap shrink-0"
+                    >
+                      <Check className="h-3.5 w-3.5" />
+                      <span>Lưu</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setClassFormMode('none')}
+                      aria-label="Hủy đổi tên"
+                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-200 dark:text-slate-400 dark:hover:bg-slate-800"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  </form>
+                )}
+
+                {classFormMode === 'delete' && activeClass && (
+                  <div className="mt-3 flex items-center justify-between gap-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2.5 dark:border-red-900/60 dark:bg-red-950/40">
+                    <span className="truncate text-xs font-medium text-red-800 dark:text-red-200">
+                      Xóa vĩnh viễn “{activeClass.name}”?
+                    </span>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteSavedList(activeClass.id)}
+                        className="min-h-8 rounded-md bg-red-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-red-700 whitespace-nowrap shrink-0"
+                      >
+                        Xóa lớp
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setClassFormMode('none')}
+                        className="min-h-8 rounded-md border border-red-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 whitespace-nowrap shrink-0 dark:border-red-900 dark:bg-slate-900 dark:text-slate-200"
+                      >
+                        Hủy
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+
               {/* Deck Segmented Tabs */}
               <div className="flex items-center justify-between gap-2 border-b border-slate-200 p-3 dark:border-slate-800">
                 <div className="grid w-full grid-cols-2 gap-1 rounded-xl bg-slate-100 p-1 dark:bg-slate-800">
@@ -768,7 +1111,11 @@ export default function App() {
                   />
 
                   <div className="mt-3 flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
-                    <span>Mỗi dòng một học sinh · Tự động lưu</span>
+                    <span className="truncate">
+                      {activeClass
+                        ? `Tự động lưu vào "${activeClass.name}"`
+                        : 'Chưa gắn vào lớp nào · Nhấn Thêm lớp để lưu lâu dài'}
+                    </span>
                     {hasDuplicates && (
                       <button
                         type="button"
@@ -903,6 +1250,7 @@ export default function App() {
       <ClassTemplatesModal
         open={templatesOpen}
         savedLists={savedLists}
+        activeClassId={activeClassId}
         currentCount={entries.length}
         onSaveCurrentList={handleSaveCurrentList}
         onLoadSavedList={handleLoadSavedList}
